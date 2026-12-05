@@ -1,0 +1,9 @@
+[package]
+name = "toy_raft"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+
+[lib]
+name = "toy_raft"
+path = "src/lib.rs"
