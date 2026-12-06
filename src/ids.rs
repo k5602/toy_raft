@@ -23,10 +23,9 @@ id_type!(Index);
 id_type!(RequestId);
 
 impl Term {
-    // time only moves in one direction forward here,
-    // so a stale term cannot be reused as a fresh one.
+    // a wrapped term could make an old leader look new, so the cap refuses a new election.
     #[must_use]
-    pub fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
     }
 }

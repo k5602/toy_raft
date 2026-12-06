@@ -62,7 +62,6 @@ pub enum Message<'a> {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RequestVote {
-    pub candidate: NodeId,
     pub from: NodeId,
     pub last_index: Index,
     pub last_term: Term,
@@ -72,18 +71,18 @@ pub struct RequestVote {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VoteReply {
     pub from: NodeId,
-    pub term: Term,
     pub granted: bool,
+    pub term: Term,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AppendEntries<'a> {
-    pub term: Term,
+    pub entries: &'a [EntryRef<'a>],
     pub leader: NodeId,
+    pub leader_commit: Index,
     pub prev_index: Index,
     pub prev_term: Term,
-    pub entries: &'a [EntryRef<'a>],
-    pub leader_commit: Index,
+    pub term: Term,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

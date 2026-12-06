@@ -144,7 +144,10 @@ impl<const P: usize> Role<P> for Follower {
     ) -> Self::Outcome<'a, L, C> {
         match event {
             FollowerEvent::ElectionTimeout => {
-                let candidate = start_election(node, sink);
+                let candidate = match start_election(node, sink) {
+                    Ok(candidate) => candidate,
+                    Err(node) => return FollowerNext::Follower(node),
+                };
                 if candidate.role.votes >= candidate.storage.peers.quorum() {
                     FollowerNext::Leader(become_leader(candidate, sink))
                 } else {
@@ -183,7 +186,10 @@ impl<const P: usize> Role<P> for Candidate<P> {
     ) -> Self::Outcome<'a, L, C> {
         match event {
             CandidateEvent::ElectionTimeout => {
-                let candidate = start_election(node, sink);
+                let candidate = match start_election(node, sink) {
+                    Ok(candidate) => candidate,
+                    Err(node) => return CandidateNext::Candidate(node),
+                };
                 if candidate.role.votes >= candidate.storage.peers.quorum() {
                     CandidateNext::Leader(become_leader(candidate, sink))
                 } else {

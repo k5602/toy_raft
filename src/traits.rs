@@ -4,11 +4,24 @@ use crate::message::{Envelope, Outgoing, TimeStamp};
 
 pub trait Transport {
     fn send(&mut self, to: NodeId, env: &Envelope<'_>);
+
+    fn broadcast(&mut self, to: &[NodeId], env: &Envelope<'_>) {
+        for peer in to {
+            self.send(*peer, env);
+        }
+    }
+
+    // raft accepts every envelope; the bft fork would check signatures and n >= 3f + 1.
+    #[must_use]
+    fn verify(&self, _env: &Envelope<'_>) -> bool {
+        true
+    }
 }
 
-// logical time only.
+// logical time only. advance drives the deterministic harness; now never moves backward.
 pub trait Clock {
     fn now(&self) -> TimeStamp;
+    fn advance(&mut self, by: u64) -> TimeStamp;
     fn election_timeout(&mut self) -> u64;
 }
 
@@ -22,16 +35,19 @@ pub trait StateMachine {
     fn restore(&mut self, bytes: &[u8]) -> Result<(), String>;
 }
 
-// buffer actions, persist term, vote and log, then flush.
+// buffer actions, persist term, vote and log, then apply and flush sends and replies.
 pub trait ActionSink {
     fn send(&mut self, to: NodeId, outgoing: &Outgoing<'_>);
     fn reset_election_timer(&mut self);
-    fn apply(&mut self, index: Index, command: &[u8]) -> Vec<u8>;
+    // reply is Some only for a leader's committed client command.
+    fn apply(&mut self, index: Index, command: &[u8], reply: Option<RequestId>);
     fn persist(&mut self, term: Term, voted_for: Option<NodeId>);
-    fn reply(&mut self, request: RequestId, result: &[u8]);
     fn reject(&mut self, request: RequestId);
     fn snapshot(&mut self, index: Index);
-    fn restore(&mut self, index: Index, bytes: &[u8]);
+
+    /// # Errors
+    /// implementation-defined restore failure. the core rejects the snapshot and keeps its state.
+    fn restore(&mut self, index: Index, bytes: &[u8]) -> Result<(), String>;
 }
 
 #[derive(Copy, Clone, Default, Debug)]
@@ -42,17 +58,15 @@ impl ActionSink for NoopSink {
 
     fn reset_election_timer(&mut self) {}
 
-    fn apply(&mut self, _index: Index, _command: &[u8]) -> Vec<u8> {
-        Vec::new()
-    }
+    fn apply(&mut self, _index: Index, _command: &[u8], _reply: Option<RequestId>) {}
 
     fn persist(&mut self, _term: Term, _voted_for: Option<NodeId>) {}
-
-    fn reply(&mut self, _request: RequestId, _result: &[u8]) {}
 
     fn reject(&mut self, _request: RequestId) {}
 
     fn snapshot(&mut self, _index: Index) {}
 
-    fn restore(&mut self, _index: Index, _bytes: &[u8]) {}
+    fn restore(&mut self, _index: Index, _bytes: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
 }

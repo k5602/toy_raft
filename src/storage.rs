@@ -1,6 +1,7 @@
 use crate::ids::{Index, NodeId, RequestId, Term};
 use crate::message::{EntryRef, WIRE_VERSION};
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Capacity {
     LogFull,
     CommandTooLong,
