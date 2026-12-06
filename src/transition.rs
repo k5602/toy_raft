@@ -23,13 +23,10 @@ where
             .storage
             .log
             .is_up_to_date(req.last_index, req.last_term)
-        && node
-            .storage
-            .voted_for
-            .is_none_or(|voted| voted == req.candidate);
+        && node.storage.voted_for.is_none_or(|voted| voted == req.from);
     if grant {
-        node.storage.voted_for = Some(req.candidate);
-        sink.persist(node.storage.term, Some(req.candidate));
+        node.storage.voted_for = Some(req.from);
+        sink.persist(node.storage.term, Some(req.from));
         sink.reset_election_timer();
     }
     node.send_vote_reply(req.from, grant, sink);
@@ -39,18 +36,20 @@ where
 pub(crate) fn start_election<'a, R, S, const P: usize, const L: usize, const C: usize>(
     node: Node<'a, R, P, L, C>,
     sink: &mut S,
-) -> Node<'a, Candidate<P>, P, L, C>
+) -> Result<Node<'a, Candidate<P>, P, L, C>, Node<'a, R, P, L, C>>
 where
     R: Role<P>,
     S: ActionSink,
 {
-    let term = node.storage.term.next();
+    let Some(term) = node.storage.term.next() else {
+        return Err(node);
+    };
     node.storage.term = term;
     node.storage.voted_for = Some(node.id);
     sink.persist(term, Some(node.id));
     sink.reset_election_timer();
     node.broadcast_request_vote(sink);
-    node.change_role(Candidate::new())
+    Ok(node.change_role(Candidate::new()))
 }
 
 pub(crate) fn become_follower<R, const P: usize, const L: usize, const C: usize>(
@@ -133,13 +132,31 @@ where
     if last_index.0 <= node.storage.commit.0 {
         return node.change_role(Follower::new(Some(leader)));
     }
-    sink.restore(last_index, bytes);
+    if sink.restore(last_index, bytes).is_err() {
+        let follower = node.change_role(Follower::new(Some(leader)));
+        follower.send_append_reply(leader, false, sink);
+        return follower;
+    }
     node.storage.log.set_base(last_index, last_term);
     node.storage.commit = last_index;
     node.storage.applied = last_index;
     let follower = node.change_role(Follower::new(Some(leader)));
     follower.send_append_reply(leader, true, sink);
     follower
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    ElectionTimeout,
+    VoteRequest,
+    VoteReply,
+    Entries,
+    AppendReply,
+    ClientCommand,
+    Tick,
+    PeerVersion,
+    SnapshotRequested,
+    InstallSnapshot,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -169,18 +186,33 @@ pub enum AnyEvent<'e> {
 }
 
 impl AnyEvent<'_> {
-    fn kind(&self) -> &'static str {
+    fn kind(&self) -> EventKind {
         match self {
-            AnyEvent::ElectionTimeout => "election_timeout",
-            AnyEvent::VoteRequest(_) => "vote_request",
-            AnyEvent::VoteReply(_) => "vote_reply",
-            AnyEvent::Entries(_) => "entries",
-            AnyEvent::AppendReply(_) => "append_reply",
-            AnyEvent::ClientCommand { .. } => "client_command",
-            AnyEvent::Tick => "tick",
-            AnyEvent::PeerVersion { .. } => "peer_version",
-            AnyEvent::SnapshotRequested => "snapshot_requested",
-            AnyEvent::InstallSnapshot { .. } => "install_snapshot",
+            Self::ElectionTimeout => EventKind::ElectionTimeout,
+            Self::VoteRequest(_) => EventKind::VoteRequest,
+            Self::VoteReply(_) => EventKind::VoteReply,
+            Self::Entries(_) => EventKind::Entries,
+            Self::AppendReply(_) => EventKind::AppendReply,
+            Self::ClientCommand { .. } => EventKind::ClientCommand,
+            Self::Tick => EventKind::Tick,
+            Self::PeerVersion { .. } => EventKind::PeerVersion,
+            Self::SnapshotRequested => EventKind::SnapshotRequested,
+            Self::InstallSnapshot { .. } => EventKind::InstallSnapshot,
+        }
+    }
+
+    fn peer(&self) -> Option<NodeId> {
+        match self {
+            Self::VoteRequest(req) => Some(req.from),
+            Self::VoteReply(reply) => Some(reply.from),
+            Self::Entries(msg) => Some(msg.leader),
+            Self::AppendReply(reply) => Some(reply.from),
+            Self::PeerVersion { peer, .. } => Some(*peer),
+            Self::InstallSnapshot { leader, .. } => Some(*leader),
+            Self::ElectionTimeout
+            | Self::ClientCommand { .. }
+            | Self::Tick
+            | Self::SnapshotRequested => None,
         }
     }
 }
@@ -193,9 +225,16 @@ pub enum AnyNode<'a, const P: usize, const L: usize, const C: usize> {
 }
 
 #[derive(Debug)]
-pub struct IllegalEvent<'a, const P: usize, const L: usize, const C: usize> {
-    pub node: AnyNode<'a, P, L, C>,
-    pub kind: &'static str,
+pub enum StepError<'a, const P: usize, const L: usize, const C: usize> {
+    IllegalEvent {
+        node: AnyNode<'a, P, L, C>,
+        kind: EventKind,
+    },
+    UnknownPeer {
+        node: AnyNode<'a, P, L, C>,
+        peer: NodeId,
+        kind: EventKind,
+    },
 }
 
 impl<'a, const P: usize, const L: usize, const C: usize> AnyNode<'a, P, L, C> {
@@ -241,12 +280,22 @@ impl<'a, const P: usize, const L: usize, const C: usize> AnyNode<'a, P, L, C> {
     }
 
     /// # Errors
-    /// `IllegalEvent` carries the node back when the event does not fit the role.
+    /// `StepError` carries the node back when the peer is unknown or the event does not fit.
     pub fn step<'e, S: ActionSink>(
         self,
         event: AnyEvent<'e>,
         sink: &mut S,
-    ) -> Result<Self, IllegalEvent<'a, P, L, C>> {
+    ) -> Result<Self, StepError<'a, P, L, C>> {
+        let kind = event.kind();
+        if let Some(peer) = event.peer()
+            && self.storage().peers().index_of(peer).is_none()
+        {
+            return Err(StepError::UnknownPeer {
+                node: self,
+                peer,
+                kind,
+            });
+        }
         if let AnyEvent::InstallSnapshot {
             term,
             leader,
@@ -260,7 +309,6 @@ impl<'a, const P: usize, const L: usize, const C: usize> AnyNode<'a, P, L, C> {
             }
             return Ok(self.install(*term, *leader, *last_index, *last_term, bytes, sink));
         }
-        let kind = event.kind();
         match (self, event) {
             (AnyNode::Follower(node), AnyEvent::ElectionTimeout) => {
                 Ok(node.step(FollowerEvent::ElectionTimeout, sink).into())
@@ -319,7 +367,7 @@ impl<'a, const P: usize, const L: usize, const C: usize> AnyNode<'a, P, L, C> {
                 emit_snapshot(&node, sink);
                 Ok(AnyNode::Leader(node))
             }
-            (node, _) => Err(IllegalEvent { node, kind }),
+            (node, _) => Err(StepError::IllegalEvent { node, kind }),
         }
     }
 

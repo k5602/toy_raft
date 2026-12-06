@@ -21,7 +21,7 @@ impl<'a, R, const P: usize, const L: usize, const C: usize> Node<'a, R, P, L, C>
 where
     R: Role<P>,
 {
-    pub fn new(id: NodeId, storage: &'a mut Storage<P, L, C>, role: R) -> Self {
+    pub(crate) fn new(id: NodeId, storage: &'a mut Storage<P, L, C>, role: R) -> Self {
         Self { id, storage, role }
     }
 
@@ -42,7 +42,7 @@ where
         &*self.storage
     }
 
-    pub fn step<'e, S: ActionSink>(
+    pub(crate) fn step<'e, S: ActionSink>(
         self,
         event: R::Event<'e>,
         sink: &mut S,
@@ -121,12 +121,12 @@ where
             let Some(entry) = self.storage.log.get(next) else {
                 break;
             };
-            let result = sink.apply(next, entry.command.as_slice());
-            if R::REPLIES_TO_CLIENTS
-                && let Some(request) = entry.request
-            {
-                sink.reply(request, &result);
-            }
+            let reply = if R::REPLIES_TO_CLIENTS {
+                entry.request
+            } else {
+                None
+            };
+            sink.apply(next, entry.command.as_slice(), reply);
             self.storage.applied = next;
         }
     }
@@ -213,7 +213,6 @@ where
 
     pub(crate) fn broadcast_request_vote<S: ActionSink>(&self, sink: &mut S) {
         let request = RequestVote {
-            candidate: self.id,
             from: self.id,
             last_index: self.storage.log.last_index(),
             last_term: self.storage.log.last_term(),
