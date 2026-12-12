@@ -124,6 +124,11 @@ impl<const L: usize, const C: usize> Log<L, C> {
     }
 
     #[must_use]
+    pub fn base_term(&self) -> Term {
+        self.base_term
+    }
+
+    #[must_use]
     pub fn last_index(&self) -> Index {
         Index(self.base.0.saturating_add(self.len as u64))
     }

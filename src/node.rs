@@ -149,7 +149,7 @@ where
         self.observe_term(msg.term, sink);
         sink.reset_election_timer();
         let ok = self.merge_entries(msg);
-        if ok {
+        let match_index = if ok {
             let new_entries = u64::try_from(msg.entries.len()).unwrap_or(u64::MAX);
             let last_new = Index(msg.prev_index.0.saturating_add(new_entries));
             let target = if msg.leader_commit.0 < last_new.0 {
@@ -161,8 +161,11 @@ where
                 self.storage.commit = target;
                 self.apply_committed(sink);
             }
-        }
-        self.send_append_reply(leader, ok, sink);
+            last_new
+        } else {
+            Index(0)
+        };
+        self.send_append_reply(leader, ok, match_index, sink);
         ok
     }
 
@@ -177,12 +180,18 @@ where
         sink.send(to, &outgoing);
     }
 
-    pub(crate) fn send_append_reply<S: ActionSink>(&self, to: NodeId, ok: bool, sink: &mut S) {
+    pub(crate) fn send_append_reply<S: ActionSink>(
+        &self,
+        to: NodeId,
+        ok: bool,
+        match_index: Index,
+        sink: &mut S,
+    ) {
         let reply = AppendReply {
             from: self.id,
             term: self.storage.term,
             ok,
-            match_index: self.storage.log.last_index(),
+            match_index,
         };
         let version = self.storage.version_for(to);
         let outgoing = Outgoing::with_version(self.id, version, Message::AppendReply(&reply));
@@ -191,6 +200,15 @@ where
 
     // wire entries are views into the log; the stack buffer holds their handles.
     pub(crate) fn send_append_entries<S: ActionSink>(&self, to: NodeId, prev: Index, sink: &mut S) {
+        if prev < self.storage.log.base() {
+            sink.send_snapshot(
+                to,
+                self.storage.term,
+                self.storage.log.base(),
+                self.storage.log.base_term(),
+            );
+            return;
+        }
         let mut wire = [EntryRef::EMPTY; L];
         let source = self.storage.log.entries_after(prev);
         let count = source.len().min(L);

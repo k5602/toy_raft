@@ -165,7 +165,7 @@ impl<const P: usize> Role<P> for Follower {
                     node.role.leader = Some(msg.leader);
                     node.apply_entries(msg.leader, msg, sink);
                 } else {
-                    node.send_append_reply(msg.leader, false, sink);
+                    node.send_append_reply(msg.leader, false, Index(0), sink);
                 }
                 FollowerNext::Follower(node)
             }
@@ -239,7 +239,7 @@ impl<const P: usize> Role<P> for Candidate<P> {
                     follower.apply_entries(msg.leader, msg, sink);
                     CandidateNext::Follower(follower)
                 } else {
-                    node.send_append_reply(msg.leader, false, sink);
+                    node.send_append_reply(msg.leader, false, Index(0), sink);
                     CandidateNext::Candidate(node)
                 }
             }
@@ -287,7 +287,7 @@ impl<const P: usize> Role<P> for Leader<P> {
                     follower.apply_entries(msg.leader, msg, sink);
                     LeaderNext::Follower(follower)
                 } else {
-                    node.send_append_reply(msg.leader, false, sink);
+                    node.send_append_reply(msg.leader, false, Index(0), sink);
                     LeaderNext::Leader(node)
                 }
             }
@@ -312,11 +312,18 @@ impl<const P: usize> Role<P> for Leader<P> {
                         node.advance_leader_commit(&progress, sink);
                     } else {
                         let next = node.role.progress[slot].next;
-                        if next.0 > 1 {
+                        let floor = node.role.progress[slot].matched.0.saturating_add(1);
+                        if next.0 > floor {
                             let retried = Index(next.0 - 1);
                             node.role.progress[slot].next = retried;
-                            let prev = Index(retried.0 - 1);
+                            let prev = Index(retried.0.saturating_sub(1));
                             node.send_append_entries(reply.from, prev, sink);
+                        } else if next <= node.storage.log.base() {
+                            node.send_append_entries(
+                                reply.from,
+                                Index(next.0.saturating_sub(1)),
+                                sink,
+                            );
                         }
                     }
                 }

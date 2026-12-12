@@ -44,6 +44,7 @@ pub trait ActionSink {
     fn persist(&mut self, term: Term, voted_for: Option<NodeId>);
     fn reject(&mut self, request: RequestId);
     fn snapshot(&mut self, index: Index);
+    fn send_snapshot(&mut self, to: NodeId, term: Term, last_index: Index, last_term: Term);
 
     /// # Errors
     /// implementation-defined restore failure. the core rejects the snapshot and keeps its state.
@@ -65,6 +66,8 @@ impl ActionSink for NoopSink {
     fn reject(&mut self, _request: RequestId) {}
 
     fn snapshot(&mut self, _index: Index) {}
+
+    fn send_snapshot(&mut self, _to: NodeId, _term: Term, _last_index: Index, _last_term: Term) {}
 
     fn restore(&mut self, _index: Index, _bytes: &[u8]) -> Result<(), String> {
         Ok(())

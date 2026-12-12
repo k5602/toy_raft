@@ -132,18 +132,20 @@ where
     node.observe_term(term, sink);
     sink.reset_election_timer();
     if last_index.0 <= node.storage.commit.0 {
-        return node.change_role(Follower::new(Some(leader)));
+        let follower = node.change_role(Follower::new(Some(leader)));
+        follower.send_append_reply(leader, true, last_index, sink);
+        return follower;
     }
     if sink.restore(last_index, bytes).is_err() {
         let follower = node.change_role(Follower::new(Some(leader)));
-        follower.send_append_reply(leader, false, sink);
+        follower.send_append_reply(leader, false, Index(0), sink);
         return follower;
     }
     node.storage.log.set_base(last_index, last_term);
     node.storage.commit = last_index;
     node.storage.applied = last_index;
     let follower = node.change_role(Follower::new(Some(leader)));
-    follower.send_append_reply(leader, true, sink);
+    follower.send_append_reply(leader, true, last_index, sink);
     follower
 }
 
@@ -307,6 +309,7 @@ impl<'a, const P: usize, const L: usize, const C: usize> AnyNode<'a, P, L, C> {
         } = &event
         {
             if *term < self.term() {
+                self.send_stale_append_reply(*leader, sink);
                 return Ok(self);
             }
             return Ok(self.install(*term, *leader, *last_index, *last_term, bytes, sink));
@@ -370,6 +373,14 @@ impl<'a, const P: usize, const L: usize, const C: usize> AnyNode<'a, P, L, C> {
                 Ok(AnyNode::Leader(node))
             }
             (node, _) => Err(StepError::IllegalEvent { node, kind }),
+        }
+    }
+
+    fn send_stale_append_reply<S: ActionSink>(&self, to: NodeId, sink: &mut S) {
+        match self {
+            AnyNode::Follower(node) => node.send_append_reply(to, false, Index(0), sink),
+            AnyNode::Candidate(node) => node.send_append_reply(to, false, Index(0), sink),
+            AnyNode::Leader(node) => node.send_append_reply(to, false, Index(0), sink),
         }
     }
 
