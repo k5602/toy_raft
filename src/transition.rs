@@ -25,8 +25,10 @@ where
             .is_up_to_date(req.last_index, req.last_term)
         && node.storage.voted_for.is_none_or(|voted| voted == req.from);
     if grant {
-        node.storage.voted_for = Some(req.from);
-        sink.persist(node.storage.term, Some(req.from));
+        if node.storage.voted_for != Some(req.from) {
+            node.storage.voted_for = Some(req.from);
+            sink.persist(node.storage.term, Some(req.from));
+        }
         sink.reset_election_timer();
     }
     node.send_vote_reply(req.from, grant, sink);
