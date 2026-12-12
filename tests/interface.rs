@@ -99,6 +99,8 @@ impl ActionSink for Adapter {
         let _ = self.machine.snapshot();
     }
 
+    fn send_snapshot(&mut self, _to: NodeId, _term: Term, _last_index: Index, _last_term: Term) {}
+
     fn restore(&mut self, _index: Index, bytes: &[u8]) -> Result<(), String> {
         self.machine.restore(bytes)
     }
